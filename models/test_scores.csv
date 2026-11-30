@@ -1,9 +1,9 @@
 predictor,RMSE,MAE,rank corr (per GW),avg pts of top-10 picks,group
-last5,2.242,1.232,0.665,4.333,all
-gbm,2.069,1.167,0.699,5.167,all
-mlp,2.081,1.167,0.692,4.7,all
-blend,2.071,1.165,0.697,5.044,all
-last5,3.324,2.524,0.183,4.333,starters
-gbm,3.063,2.321,0.268,5.167,starters
-mlp,3.077,2.332,0.258,4.7,starters
-blend,3.065,2.323,0.269,5.044,starters
+last5,2.246,1.225,0.67,4.45,all
+gbm,2.079,1.165,0.701,5.07,all
+mlp,2.089,1.165,0.694,4.77,all
+blend,2.08,1.162,0.699,4.99,all
+last5,3.338,2.528,0.19,4.45,starters
+gbm,3.084,2.329,0.267,5.07,starters
+mlp,3.093,2.339,0.26,4.77,starters
+blend,3.083,2.331,0.27,4.99,starters
