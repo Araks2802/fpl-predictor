@@ -88,6 +88,14 @@ def last5_cards():
     return out
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def player_data():
+    """This season match by match, per-player season rates, and the model's honest past predictions (for the player analysis)."""
+    import fpl_player as fp
+    H = pd.read_csv(ROOT / 'data' / '2026-27' / 'history.csv', low_memory=False)
+    try: TP = pd.read_csv(ROOT / 'models' / 'test_predictions.csv', usecols=['season', 'gw', 'element', 'total_points', 'blend'])
+    except Exception: TP = None
+    return H, fp.season_table(H, P), TP
 @st.cache_data(ttl=600, show_spinner='Loading your team from FPL...')
 def load_team(eid, _boot):
     return fe.load_entry(eid, _boot)
@@ -594,8 +602,16 @@ if RETRAINING:
          f'<b>before</b> GW{LIVE_GW}. Injury news and prices are already live.</div>')
 if st.session_state.get('nav') == 'Live' and not LIVE_WINDOW: st.session_state['nav'] = 'My team'   # the gameweek ended while the Live tab was open
 # the Live tab only exists while a gameweek is being played
-PAGES = (['Live'] if LIVE_WINDOW else []) + ['My team', 'Transfers', 'Planner', 'Captain', 'Ask AI', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']
-page = st.segmented_control('Page', PAGES, default='Live' if LIVE_WINDOW else 'My team', label_visibility='collapsed', key='nav') or ('Live' if LIVE_WINDOW else 'My team')
+# a "Full analysis" link (?player=<id>) opens the player analysis on the Players tab
+if str(st.query_params.get('player', '')).isdigit():
+    _pid = int(st.query_params['player']); del st.query_params['player']
+    if _pid in P.index: st.session_state['pd_open'] = _pid; st.session_state['nav'] = 'Players'
+PAGES = (['Live'] if LIVE_WINDOW else []) + ['My team', 'Transfers', 'Planner', 'Captain', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']
+# the 'Ask AI' page further down is kept but hidden from the menu, until the tool-using assistant replaces it
+if st.session_state.get('nav') == 'Ask AI': st.session_state['nav'] = 'My team'
+# no default when the page was already chosen in code (a ?player= link, or the Live tab closing): Streamlit warns if both are set
+page = st.segmented_control('Page', PAGES, default=None if 'nav' in st.session_state else ('Live' if LIVE_WINDOW else 'My team'),
+                            label_visibility='collapsed', key='nav') or ('Live' if LIVE_WINDOW else 'My team')
 
 
 def done():
@@ -647,6 +663,73 @@ def compare_pitches(before, after, g, outs=(), ins=(), t_before='Now', t_after='
     return d
 
 
+@st.dialog('Player analysis', width='large')
+def player_dialog(pid):
+    """Everything about one player: projections, season form against the model, a radar against his position, and where his points come from."""
+    import fpl_player as fp
+    H, S, TP = player_data()
+    r = P.loc[pid]; nm = r['name']; pos = int(r.pos)
+    photo = f'https://resources.premierleague.com/premierleague/photos/players/110x140/p{int(r.code)}.png'
+    status = '' if pd.isna(r.chance) or r.chance >= 100 else f' · <b style="color:#ffab1b">{r.chance:.0f}% to play</b>'
+    news = f'<div class="note" style="color:#ffab1b;margin-top:4px">{ui.esc(r.news)}</div>' if isinstance(r.news, str) and r.news else ''
+    html(f'<div style="display:flex;gap:16px;align-items:center;margin-bottom:6px">'
+         f'<img src="{photo}" onerror="this.style.display=\'none\'" style="height:96px;border-radius:10px;background:rgba(255,255,255,.06)">'
+         f'<div><div style="font-family:Outfit;font-size:1.6rem;font-weight:800">{ui.esc(nm)}</div>'
+         f'<div class="note"><span class="pos" style="background:{ui.POS_COL[pos]};color:#1b0021;padding:1px 6px;border-radius:4px;font-weight:700">{ui.POS[pos]}</span>'
+         f' {ui.esc(r.team)} · £{r.price:.1f}m · owned by {r.selected:.1f}% · form {r.form:.1f}{status}</div>{news}</div></div>')
+    g0 = ALL_GWS[0]; nx3 = sum(float(r[f'xp_{g}']) for g in ALL_GWS[:3])
+    ppm_rank = fp.rank_in_position(P.assign(_ppm=P.total_points / P.price), pid, '_ppm')
+    xp_rank = fp.rank_in_position(P, pid, f'xp_{g0}')
+    srow = S.loc[pid] if pid in S.index else None
+    html(ui.cards([(f'{float(r[f"xp_{g0}"]):.1f}', f'projected GW{g0} · {ui.esc(r[f"opp_{g0}"])} · #{xp_rank[0]} of {xp_rank[1]} {ui.POS[pos]}s', 'g'),
+                   (f'{nx3:.1f}', f'projected over the next {min(3, len(ALL_GWS))} gameweeks', 'c'),
+                   (f'{int(r.total_points)}', 'season points' + (f' · {srow.ppg:.1f} per game' if srow is not None and pd.notna(srow.ppg) else ''), ''),
+                   (f'{r.total_points / r.price:.1f}', f'points per £m · #{ppm_rank[0]} of {ppm_rank[1]} {ui.POS[pos]}s', '')]))
+    st.markdown(fpl_ai.why(fpl_ai.facts(P, pid, ALL_GWS)))
+    t1, t2, t3, t4 = st.tabs(['📡 Radar', '📈 This season', '🔮 Next 6 gameweeks', '🧮 Where his points come from'])
+    with t1:
+        if srow is None or srow.minutes < fp.MIN_MINUTES:
+            st.info(f'{nm} has played {0 if srow is None else int(srow.minutes)} minutes this season. The radar needs at least {fp.MIN_MINUTES} to be meaningful.')
+        else:
+            peers = S[(S.pos == pos) & (S.minutes >= fp.MIN_MINUTES) & (S.index != pid)].index
+            peers = sorted(peers, key=lambda i: -float(P.total_points.get(i, 0)))
+            cmp_ = st.selectbox('Compare with', [None] + peers, format_func=lambda i: 'Nobody' if i is None else LAB.get(i, str(i)), key=f'pd_cmp_{pid}')
+            fig, n = fp.radar(S, pid, nm, cmp_, P.name.get(cmp_) if cmp_ else None)
+            st.plotly_chart(ui.plot_style(fig, 430), use_container_width=True, config={'displayModeBar': False})
+            html(f'<div class="note">Each spoke is a percentile against the {n} {ui.POS[pos]}s with {fp.MIN_MINUTES}+ minutes this season: '
+                 '100 = the best in his position, 50 = average (dotted line). Per-90 numbers, so a part-time player is not penalised for minutes, '
+                 'and minutes share shows how much he actually plays.' + (' For goalkeepers, fewer goals and xG against is better.' if pos == 1 else '') + '</div>')
+    with t2:
+        fig = fp.form_chart(H, TP, pid)
+        if fig is None: st.info(f'{nm} has not played this season.')
+        else:
+            st.plotly_chart(ui.plot_style(fig, 300), use_container_width=True, config={'displayModeBar': False})
+            rec = fp.model_record(TP, pid)
+            if rec and rec['gws']:
+                html(f'<div class="note">Bars: points each gameweek (green = 60+ minutes, purple = less, dark = did not play). Line: what the model predicted '
+                     f'before each match, without knowing the result. Over {rec["gws"]} gameweeks it expected <b>{rec["pred"]:.0f}</b> points and he scored '
+                     f'<b>{rec["pts"]:.0f}</b>, missing by {rec["mae"]:.1f} a week on average.</div>')
+            if srow is not None:
+                cols = [('Minutes', f'{srow.minutes:.0f}'), ('Starts', f'{srow.starts:.0f}'), ('Goals', f'{srow.goals_scored:.0f}'), ('xG', f'{srow.expected_goals:.1f}'),
+                        ('Assists', f'{srow.assists:.0f}'), ('xA', f'{srow.expected_assists:.1f}'), ('Clean sheets', f'{srow.clean_sheets:.0f}'),
+                        ('Bonus', f'{srow.bonus:.0f}')] + ([('Saves', f'{srow.saves:.0f}')] if pos == 1 else [('Def. actions', f'{srow.defensive_contribution:.0f}')])
+                html('<table class="fpl"><tr>' + ''.join(f'<th>{a}</th>' for a, _ in cols) + '</tr><tr>' + ''.join(f'<td>{b}</td>' for _, b in cols) + '</tr></table>')
+    with t3:
+        st.plotly_chart(ui.plot_style(fp.projection_chart(P, pid, ALL_GWS), 300), use_container_width=True, config={'displayModeBar': False})
+        rows = fp.chances_table(P, pid, ALL_GWS)
+        pc = lambda v: '—' if pd.isna(v) else f'{100 * v:.0f}%'
+        html('<table class="fpl"><tr><th>GW</th><th>Opponent</th><th>Projected</th><th>60+ mins</th><th>Goal</th><th>Assist</th><th>Clean sheet</th>'
+             + ('' if pos == 1 else '<th>Def. contribution</th>') + '<th>Exp. bonus</th></tr>'
+             + ''.join(f'<tr><td>GW{x["gw"]}</td><td>{ui.esc(x["opp"])}</td><td><b>{x["xp"]:.1f}</b></td><td>{pc(x["p60"])}</td><td>{pc(x["goal"])}</td>'
+                       f'<td>{pc(x["assist"])}</td><td>{pc(x["cs"]) if pos != 4 else "—"}</td>' + ('' if pos == 1 else f'<td>{pc(x["dc"])}</td>')
+                       + f'<td>{x["bonus"]:.1f}</td></tr>' for x in rows) + '</table>')
+        html('<div class="note" style="margin-top:6px">Bar colours are FPL\'s fixture difficulty. Chances are the model\'s, already scaled by FPL\'s injury flags.</div>')
+    with t4:
+        fig = fp.sources_chart(H, P, pid, boot['game_config']['scoring'])
+        if fig is None: st.info(f'{nm} has not scored any points yet this season.')
+        else:
+            st.plotly_chart(ui.plot_style(fig, 300), use_container_width=True, config={'displayModeBar': False})
+            html('<div class="note">His season points split by how he earned them, using FPL\'s scoring for his position.</div>')
 @st.dialog('Change a player', width='large')
 def replace_dialog(o, g, squad_now, money, rest, moves, lu):
     """Pop-up opened by clicking a name on the Planner pitch: transfer him (any player in his position), or change the lineup."""
@@ -1559,7 +1642,7 @@ elif page == 'Captain':
          'A popular captain protects your rank; a less-owned one gains more if he hauls.</div>')
     with st.expander(f'Why {P.name[cap]} and {P.name[vice]}?'):
         for i in (cap, vice): st.markdown(fpl_ai.why(fpl_ai.facts(P, i, ALL_GWS)))
-        st.caption('Written from the model\'s own numbers. Got a different question? Try the Ask AI tab.')
+        st.caption('Written from the model\'s own numbers. For a full breakdown of any player, use Player analysis on the Players tab.')
     sec('Best captains in the game', f'all players, GW{G0}')
     html(ui.player_table(P, P[P.status != 'u'].nlargest(10, f'xp_{G0}').index, ALL_GWS, f'xp_{G0}'))
 
@@ -1658,18 +1741,30 @@ elif page == 'Players':
     own = g3.slider('Max owned (%)', 0, 100, 100, 5)
     n = g4.selectbox('Show', [25, 50, 100, 200])
     g5.write(''); g5.write(''); fit = g5.toggle('Fit only', True, help='Hide players with less than a 75% chance of playing')
-    q = st.text_input('Search', placeholder='Search player or team', label_visibility='collapsed')
     col = f'h{HORIZONS[hz]}'
     D = P[(P.status != 'u') & P.price.between(lo, hi) & (P.selected <= own) & P.pos.isin([k for k, v in POS.items() if v in (pos or POS.values())])]
     if teams: D = D[D.team.isin(teams)]
     if fit: D = D[D.chance.isna() | (D.chance >= 75)]
-    if q: D = D[D.name.str.contains(q, case=False) | D.team.str.contains(q, case=False)]
     key = {'Projected points': D[col], 'Edge vs other managers': D[col] * (1 - D.selected / 100), 'Points per £m': D[col] / D.price, 'Price': D.price, 'Ownership': D.selected, 'Form': D.form,
            'Goal chance': D[f'p_goal_{G0}'], 'Clean sheet chance': D[f'p_cs_{G0}'].where(D.pos != 4, 0), 'Defensive contribution chance': D[f'p_dc_{G0}'],
            'Bonus chance': D[f'p_bonus_{G0}']}[sort]
     D = D.loc[key.sort_values(ascending=False).index]
+    def _open_pd():
+        v = st.session_state.get('pd_pick')
+        if v is not None: st.session_state['pd_open'] = v
+        st.session_state['pd_pick'] = None
+    st.selectbox('🔍 Player analysis', P[P.status != 'u'].sort_values('total_points', ascending=False).index, index=None, format_func=LAB.get,
+                 placeholder='🔍 Search any player for the full analysis: radar, form, projections', key='pd_pick', on_change=_open_pd,
+                 label_visibility='collapsed')
+    if st.session_state.get('pd_open') is not None: player_dialog(st.session_state.pop('pd_open'))
     sec(f'{len(D)} players', f'projected points over {hz.lower()} · bars scaled to the best shown')
-    html(ui.player_table(P, D.index[:n], ALL_GWS, col, max_val=D[col].max() if len(D) else 1, detail=last5_cards()))
+    # each "last 5" card ends with a link that reopens the page with ?player=<id> (keeping the team, league and transfers in the address)
+    from urllib.parse import urlencode
+    _qs = urlencode({k: v for k, v in st.query_params.items() if k != 'player'})
+    _link = lambda i: (f'<a href="?{_qs + "&" if _qs else ""}player={i}" target="_self" class="pd-full" '
+                       'style="display:inline-block;margin-top:8px;color:#00ff87;font-weight:700;text-decoration:none">Full analysis: radar, form, projections →</a>')
+    _cards = {i: v + _link(i) for i, v in last5_cards().items()}
+    html(ui.player_table(P, D.index[:n], ALL_GWS, col, max_val=D[col].max() if len(D) else 1, detail=_cards))
     # a click anywhere outside an open 'last 5' card closes it (so only one is open at a time). Page text cannot run scripts,
     # so this tiny invisible component adds one click listener to the page, once.
     import streamlit.components.v1 as components
@@ -1678,7 +1773,8 @@ elif page == 'Players':
       if (!d.__pdClose) { d.__pdClose = true;
         d.addEventListener('click', e => d.querySelectorAll('details.pd[open]').forEach(x => { if (!x.contains(e.target)) x.removeAttribute('open'); }), true); }
     </script>""", height=0)
-    html('<div class="note" style="margin-top:6px">Click a player to see his last 5 games and how he got his points (click again to close). '
+    html('<div class="note" style="margin-top:6px">Click a player to see his last 5 games and how he got his points (click again to close), '
+         'then <b>Full analysis</b> for his radar, form against the model and projections. '
          'Want two players side by side? Open the <b>Compare</b> tab.</div>')
 
 # ================================================================== TEAMS: league table, recent results and team stats, then the fixture ticker
@@ -2045,10 +2141,6 @@ In a double gameweek it is the chance of at least one.
 A linear-programming optimiser checks every legal squad you can reach. It follows the FPL rules: 2 GK, 5 DEF, 5 MID, 3 FWD, at most 3 per club,
 valid formations, selling prices (you keep half of any rise), free transfers and a 4-point hit for each extra one.
 
-#### Ask AI
-The Ask AI tab uses a language model to answer questions in plain English. It does not make its own predictions: it is given this
-site's projections, your squad (if you added your ID) and FPL's injury flags, and told to answer only from those numbers.
-The "why" explanations for each player are written straight from the model's chances, without AI.
 #### How good is it?
 Tested on this season from Gameweek 3, which the models never saw:""")
     html('<table class="fpl"><tr><th>Method</th><th>Typical error</th><th>Average error</th><th>Ranking accuracy</th></tr>' +

@@ -49,22 +49,8 @@ fpl_ai.requests.post = fake_post
 assert fpl_ai.mentioned(P, 'is the price right?') == [] or 'Rice' not in [P.name[i] for i in fpl_ai.mentioned(P, 'is the price right?')]
 print('mentions:', [P.name[i] for i in fpl_ai.mentioned(P, 'Haaland or Wirtz? and Rice?')])
 
-# the page, with a key set but no network access to a real API
-from streamlit.testing.v1 import AppTest
-os.environ['GEMINI_API_KEY'] = 'fake-key-for-test'
-for setup in ('none', 'id'):
-    at = AppTest.from_file('app.py', default_timeout=240); at.session_state['nav'] = 'Ask AI'
-    if setup == 'id': at.session_state['eid'] = '1'
-    at.run(); assert not at.exception, at.exception
-    labels = [b.label for b in at.button]
-    ex = [l for l in labels if l.endswith('?')]
-    print(setup, 'examples:', ex)
-    # AppTest cannot rerun a single-choice segmented control (it reads 'Ask AI' as a list of letters): give it the list form
-    for w in at.get('button_group'):
-        if getattr(w, 'key', None) == 'nav': w.set_value(['Ask AI'])
-    at.button(key=f'aiex_{ex[0]}').click().run()
-    assert not at.exception, at.exception
-    print(setup, 'after click, errors shown:', [e.value for e in at.error])
-    assert any('Captain Haaland' in m.value for m in at.markdown), 'answer not shown'
-    print(setup, 'DATA SENT:\n' + sent['json']['contents'][0]['parts'][0]['text'][:1800] + '\n...')
+# the Ask AI page is hidden from the menu for now (the tool-using assistant will replace it), so only the connection is checked here.
+# The rule-based explanations are still used on the Captain tab and in the player analysis:
+d = fpl_ai.facts(P, int(P.index[P.name == 'Haaland'][0]), G)
+assert 'Haaland' in fpl_ai.why(d) and 'projected' in fpl_ai.why(d)
 print('all AI checks passed')

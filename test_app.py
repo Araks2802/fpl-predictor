@@ -13,7 +13,7 @@ for p, n in {1: 2, 2: 5, 3: 5, 4: 3}.items():
 import json as _j, fpl_engine as _fe
 TEAM1 = tuple(sorted(int(i) for i in _fe.load_entry(1, _j.load(open('data/2026-27/bootstrap.json')))['squad'].id))
 CASES = []
-for page in ['Live', 'My team', 'Transfers', 'Planner', 'Captain', 'Ask AI', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']:
+for page in ['Live', 'My team', 'Transfers', 'Planner', 'Captain', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']:
     for setup in ('none', 'id'): CASES.append((page, setup, {}))
 CASES += [('Transfers', 'id', {'chip': 'Wildcard'}), ('Transfers', 'id', {'chip': 'Free Hit'}), ('Transfers', 'id', {'plan': '1 GW'}), ('Transfers', 'id', {'hits': True}), ('Transfers', 'id', {'chip': 'Wildcard', 'plan': '2 GWs'}),
           ('Players', 'none', {'hz_pl': 'Next 2'}), ('My team', 'id', {'boost': 30}), ('Compare', 'none', {'cmp_pos': 'FWD', 'cmp_FWD': [411, 379], 'cmp_gw': 'GW12'}), ('Compare', 'none', {'cmp_FWD': []}), ('Teams', 'none', {'tf_sort': 'Defence (xG against)'}), ('League', 'id', {'_lid': '5508'}), ('Review', 'id', {'rv_gw': 3}), ('Review', 'id', {'rv_gw': 10}), ('Review', 'id', {'rv_sort': 'Fell short most'}), ('Review', 'none', {'rv_sort': 'Beat prediction most', 'rv_played': False}),
