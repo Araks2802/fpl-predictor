@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 UK = ZoneInfo('Europe/London')           # deadlines shown in UK time (GMT in winter, BST in summer)
 import numpy as np, pandas as pd, plotly.graph_objects as go, requests, streamlit as st
 import fpl_engine as fe, ui
+import fpl_ai
 try:                                     # browser storage: remembers your team, league and confirmed transfers between visits
     from streamlit_js_eval import streamlit_js_eval as js_eval
 except ImportError:
@@ -593,7 +594,7 @@ if RETRAINING:
          f'<b>before</b> GW{LIVE_GW}. Injury news and prices are already live.</div>')
 if st.session_state.get('nav') == 'Live' and not LIVE_WINDOW: st.session_state['nav'] = 'My team'   # the gameweek ended while the Live tab was open
 # the Live tab only exists while a gameweek is being played
-PAGES = (['Live'] if LIVE_WINDOW else []) + ['My team', 'Transfers', 'Planner', 'Captain', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']
+PAGES = (['Live'] if LIVE_WINDOW else []) + ['My team', 'Transfers', 'Planner', 'Captain', 'Ask AI', 'Chips', 'League', 'Compare', 'Players', 'Teams', 'Review', 'How it works']
 page = st.segmented_control('Page', PAGES, default='Live' if LIVE_WINDOW else 'My team', label_visibility='collapsed', key='nav') or ('Live' if LIVE_WINDOW else 'My team')
 
 
@@ -1556,6 +1557,9 @@ elif page == 'Captain':
                                        for i, lab in ((cap, 'Captain'), (vice, 'Vice-captain'))) + '</div>')
     html(f'<div class="note" style="margin-top:8px">The top two are {gap:.1f} points apart as captain. A gap under about 1 point is close to a coin flip. '
          'A popular captain protects your rank; a less-owned one gains more if he hauls.</div>')
+    with st.expander(f'Why {P.name[cap]} and {P.name[vice]}?'):
+        for i in (cap, vice): st.markdown(fpl_ai.why(fpl_ai.facts(P, i, ALL_GWS)))
+        st.caption('Written from the model\'s own numbers. Got a different question? Try the Ask AI tab.')
     sec('Best captains in the game', f'all players, GW{G0}')
     html(ui.player_table(P, P[P.status != 'u'].nlargest(10, f'xp_{G0}').index, ALL_GWS, f'xp_{G0}'))
 
@@ -1563,6 +1567,85 @@ elif page == 'Captain':
     C_ = P[(P.status != 'u') & (P.selected < 20) & (P.chance.isna() | (P.chance >= 75))].nlargest(5, f'xp_{G0}')
     html(ui.player_table(P, C_.index, ALL_GWS, f'xp_{G0}', extra=('As captain', lambda i: f'<b>{2 * P.loc[i, f"xp_{G0}"]:.1f}</b>')))
 
+# ================================================================== ASK AI: the model's numbers, explained by a language model
+elif page == 'Ask AI':
+    prov = fpl_ai.provider(); G3 = ALL_GWS[:3]
+    @st.cache_resource
+    def _ai_counter(): return {}                 # questions asked today, shared by every visitor (a spending cap)
+    @st.cache_data(ttl=3600, show_spinner=False)
+    def ai_answer(q_, block_, model_):           # the same question on the same data is answered once an hour
+        return fpl_ai.ask(q_, block_, prov)
+    @st.cache_data(ttl=3600, show_spinner=False)
+    def ai_explain(pid_, g_, model_, key_):
+        return fpl_ai.explain(fpl_ai.facts(P, pid_, ALL_GWS), prov)
+    def data_block(q_):
+        L = [f'Next gameweek: GW{G0}, deadline {DL[G0].astimezone(UK):%a %d %b %H:%M} UK time.' if G0 in DL else f'Next gameweek: GW{G0}.']
+        if team is not None:
+            ids_ = tuple(int(i) for i in team['squad'].id); xi_, cap_, vice_, bench_ = lineup(ids_, G0, PKEY)
+            L.append(f"MY TEAM: bank £{team['bank'] / 10:.1f}m, {team['free_transfers']} free transfer(s), chips left: {', '.join(team['chips_left']) or 'none'}. "
+                     f"The model's best XI captains {P.name[cap_]} (vice {P.name[vice_]}).")
+            L += ['- XI: ' + fpl_ai.fact_line(fpl_ai.facts(P, i, ALL_GWS)) for i in xi_]
+            L += ['- bench: ' + fpl_ai.fact_line(fpl_ai.facts(P, i, ALL_GWS)) for i in bench_]
+            try:
+                r1 = run_opt(team['squad'][['id', 'sell', 'now']].to_json(), team['bank'], team['free_transfers'], 1, None, 1.0, (), (), tuple(G3), PKEY)
+                L.append(f"MODEL'S BEST SINGLE TRANSFER over GW{G3[0]}-{G3[-1]}: " + (', '.join(f'{P.name[o]} out, {P.name[n]} in' for o, n in zip(r1['out'], r1['inn'])) or 'none, keep the team'))
+            except Exception: pass
+        else:
+            L.append("The manager has not entered a team ID, so you do not know their squad. Suggest adding it in the sidebar if the question is about their team.")
+        named = fpl_ai.mentioned(P, q_)
+        if named: L += ['PLAYERS IN THE QUESTION:'] + ['- ' + fpl_ai.fact_line(fpl_ai.facts(P, i, ALL_GWS)) for i in named]
+        A = P[P.status != 'u']; tot = sum(A[f'xp_{g}'] for g in G3)
+        for k_, v_ in POS.items():
+            L.append(f'TOP {v_} over the next {len(G3)} GWs:')
+            L += ['- ' + fpl_ai.fact_line(fpl_ai.facts(P, i, ALL_GWS)) for i in tot[A.pos == k_].nlargest(6).index]
+        return '\n'.join(L)
+
+    sec('Ask AI', "answers come from this site's own projections")
+    if prov is None:
+        html('<div class="note" style="border-left:3px solid #ffb020;padding:8px 12px">The AI assistant is not switched on yet. '
+             'The player explanations below work without it.</div>')
+    else:
+        cnt = _ai_counter(); day = NOW.date().isoformat(); used_today = cnt.get(day, 0)
+        chat = st.session_state.setdefault('ai_chat', [])
+        examples = ([f'Should I captain {P.name[lineup(tuple(int(i) for i in team["squad"].id), G0, PKEY)[1]]}?', 'Who is my weakest player?', 'Is it worth taking a hit this week?']
+                    if team is not None else ['Who is the best captain this week?', 'Best midfielder under £7m?',
+                                              ' or '.join(P.name[P[(P.status == 'a') & (P.pos == k_)][f'xp_{G0}'].idxmax()] for k_ in (3, 4)) + ' for the next 3 weeks?'])
+        ex_cols = st.columns(len(examples)); picked = None
+        for c_, e_ in zip(ex_cols, examples):
+            if c_.button(e_, use_container_width=True, key=f'aiex_{e_}'): picked = e_
+        with st.form('ai_form', clear_on_submit=True, border=False):
+            a_, b_ = st.columns([5, 1])
+            typed = a_.text_input('Your question', placeholder='Ask about captains, transfers, chips or any player', max_chars=fpl_ai.MAX_Q_CHARS, label_visibility='collapsed')
+            sent = b_.form_submit_button('Ask', use_container_width=True)
+        q = picked or (typed.strip() if sent else '')
+        if q:
+            if st.session_state.get('ai_n', 0) >= 15: st.warning('That is the limit of 15 questions per visit. Come back later.')
+            elif used_today >= fpl_ai.daily_cap(): st.warning('The assistant has answered its limit of questions for today. It will be back tomorrow.')
+            else:
+                with st.spinner('Thinking...'):
+                    try:
+                        ans = ai_answer(q, data_block(q), prov[2])
+                        cnt[day] = used_today + 1; st.session_state['ai_n'] = st.session_state.get('ai_n', 0) + 1
+                        chat.append((q, ans))
+                    except Exception:
+                        st.error('The AI could not answer just now. Please try again in a minute.')
+        for q_, a_ in reversed(chat[-6:]):
+            with st.chat_message('user'): st.markdown(q_)
+            with st.chat_message('assistant', avatar='⚽'): st.markdown(a_)
+        html('<div class="note" style="margin-top:6px">The AI only reads this site\'s projections, your squad (if you added your ID) and FPL\'s injury flags. '
+             'It can be wrong, so check the numbers on the other tabs before you make a move.</div>')
+
+    sec('Why does the model rate him?', f'GW{G0} · pick any player')
+    top_ = int(P[P.status != 'u'][f'xp_{G0}'].idxmax())
+    default_ = lineup(tuple(int(i) for i in team['squad'].id), G0, PKEY)[1] if team is not None else top_
+    order_ = list(P.sort_values(f'xp_{G0}', ascending=False).index)
+    pid = st.selectbox('Player', order_, index=order_.index(default_), format_func=LAB.get, key='ai_pid')
+    d_ = fpl_ai.facts(P, pid, ALL_GWS)
+    st.markdown(fpl_ai.why(d_))
+    if prov is not None and st.button('Explain it in plain English with AI', key='ai_expl'):
+        with st.spinner('Writing...'):
+            try: st.info(ai_explain(pid, G0, prov[2], PKEY))
+            except Exception: st.error('The AI could not answer just now. Please try again in a minute.')
 # ================================================================== PLAYERS
 elif page == 'Players':
     f1, f2, f3 = st.columns([1.3, 1.9, 1])
@@ -1962,6 +2045,10 @@ In a double gameweek it is the chance of at least one.
 A linear-programming optimiser checks every legal squad you can reach. It follows the FPL rules: 2 GK, 5 DEF, 5 MID, 3 FWD, at most 3 per club,
 valid formations, selling prices (you keep half of any rise), free transfers and a 4-point hit for each extra one.
 
+#### Ask AI
+The Ask AI tab uses a language model to answer questions in plain English. It does not make its own predictions: it is given this
+site's projections, your squad (if you added your ID) and FPL's injury flags, and told to answer only from those numbers.
+The "why" explanations for each player are written straight from the model's chances, without AI.
 #### How good is it?
 Tested on this season from Gameweek 3, which the models never saw:""")
     html('<table class="fpl"><tr><th>Method</th><th>Typical error</th><th>Average error</th><th>Ranking accuracy</th></tr>' +

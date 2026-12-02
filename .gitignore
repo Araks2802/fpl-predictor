@@ -12,3 +12,5 @@ notebooks/
 
 # study notes and report: kept locally, not published
 notes/
+# API keys for local testing: never commit
+.streamlit/secrets.toml
