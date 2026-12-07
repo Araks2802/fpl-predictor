@@ -1,5 +1,5 @@
 predictor,RMSE,MAE,rank corr (per GW),avg pts of top-10 picks,features
-last5,2.234,1.219,0.672,4.418,all
-gbm,2.065,1.157,0.702,4.918,all
-mlp,2.072,1.158,0.696,4.682,all
-blend,2.064,1.155,0.701,4.991,all
+last5,2.235,1.215,0.678,4.292,all
+gbm,2.07,1.158,0.705,5.167,all
+mlp,2.078,1.159,0.698,4.65,all
+blend,2.07,1.156,0.704,5.15,all
