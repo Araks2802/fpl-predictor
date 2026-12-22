@@ -1,7 +1,7 @@
 {
- "last_full_gw": 15,
- "updated_at": "2026-12-22T00:49+00:00",
- "update_type": "daily refresh",
+ "last_full_gw": 16,
+ "updated_at": "2026-12-22T16:21+00:00",
+ "update_type": "weekly retrain",
  "next_gw": 17,
- "checked_gw": 15
+ "checked_gw": 16
 }
